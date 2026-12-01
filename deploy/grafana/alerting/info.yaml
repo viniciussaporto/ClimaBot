@@ -746,140 +746,12 @@
     },
     {
       "orgId": 1,
-      "name": "Website · info",
-      "folder": "vinisaporto.de",
+      "name": "Server · info",
+      "folder": "Infrastructure Metrics",
       "interval": "5m",
       "rules": [
         {
-          "uid": "vs-slow",
-          "title": "Website slow",
-          "condition": "C",
-          "data": [
-            {
-              "refId": "A",
-              "relativeTimeRange": {
-                "from": 600,
-                "to": 0
-              },
-              "datasourceUid": "ced6krlr4hgxsb",
-              "model": {
-                "refId": "A",
-                "expr": "max(probe_duration_seconds{service=~\"website|status-page|api\"})",
-                "instant": true,
-                "range": false,
-                "intervalMs": 15000,
-                "maxDataPoints": 43200
-              }
-            },
-            {
-              "refId": "C",
-              "datasourceUid": "__expr__",
-              "model": {
-                "refId": "C",
-                "type": "threshold",
-                "expression": "A",
-                "conditions": [
-                  {
-                    "evaluator": {
-                      "type": "gt",
-                      "params": [
-                        3
-                      ]
-                    }
-                  }
-                ]
-              }
-            }
-          ],
-          "noDataState": "OK",
-          "execErrState": "Error",
-          "for": "10m",
-          "labels": {
-            "severity": "info"
-          },
-          "annotations": {
-            "summary": "The website takes more than 3 seconds to answer",
-            "description": "Measured from the server through Cloudflare, TLS included.",
-            "runbook": "1. Server busy? Check 'Server CPU high' / memory on 'Docker Host & Containers'.\n2. Only the API slow: `docker logs vsite-api --tail 50`.\n3. Server idle: likely Cloudflare or the network; check status.cloudflare.com.",
-            "value": "{{ with $values.A }}Slowest probe: {{ printf \"%.1f s\" .Value }}{{ end }}",
-            "dashboard_url": "https://grafana.vinisaporto.de/d/vsite-overview"
-          },
-          "notification_settings": {
-            "receiver": "Discord (info)",
-            "group_by": [
-              "alertname",
-              "grafana_folder"
-            ],
-            "repeat_interval": "24h"
-          },
-          "isPaused": false
-        },
-        {
-          "uid": "vs-cert-renewal",
-          "title": "TLS certificate renewal overdue",
-          "condition": "C",
-          "data": [
-            {
-              "refId": "A",
-              "relativeTimeRange": {
-                "from": 600,
-                "to": 0
-              },
-              "datasourceUid": "ced6krlr4hgxsb",
-              "model": {
-                "refId": "A",
-                "expr": "min((probe_ssl_earliest_cert_expiry - time()) / 86400)",
-                "instant": true,
-                "range": false,
-                "intervalMs": 15000,
-                "maxDataPoints": 43200
-              }
-            },
-            {
-              "refId": "C",
-              "datasourceUid": "__expr__",
-              "model": {
-                "refId": "C",
-                "type": "threshold",
-                "expression": "A",
-                "conditions": [
-                  {
-                    "evaluator": {
-                      "type": "lt",
-                      "params": [
-                        21
-                      ]
-                    }
-                  }
-                ]
-              }
-            }
-          ],
-          "noDataState": "OK",
-          "execErrState": "Error",
-          "for": "6h",
-          "labels": {
-            "severity": "info"
-          },
-          "annotations": {
-            "summary": "A certificate expires in less than 21 days",
-            "description": "Edge certificates normally renew around 30 days before expiry. Early warning for 'TLS certificate expires within 7 days'.",
-            "runbook": "1. Same checks as 'TLS certificate expires within 7 days', without the hurry.",
-            "value": "{{ with $values.A }}Expires in: {{ printf \"%.1f days\" .Value }}{{ end }}",
-            "dashboard_url": "https://grafana.vinisaporto.de/d/vsite-overview"
-          },
-          "notification_settings": {
-            "receiver": "Discord (info)",
-            "group_by": [
-              "alertname",
-              "grafana_folder"
-            ],
-            "repeat_interval": "24h"
-          },
-          "isPaused": false
-        },
-        {
-          "uid": "vs-grafana-down",
+          "uid": "srv-grafana-down",
           "title": "Grafana public URL down",
           "condition": "C",
           "data": [
@@ -929,7 +801,7 @@
             "summary": "grafana.vinisaporto.de is not reachable from outside",
             "description": "Grafana itself still runs (it sent this), so the route to it is broken.",
             "runbook": "1. `curl -sI https://grafana.vinisaporto.de/api/health` for the status code.\n2. `cat /etc/caddy/sites/grafana.caddy` and `journalctl -u caddy --since -30min`.\n3. `systemctl reload caddy` after fixing; check the DNS record in Cloudflare.",
-            "dashboard_url": "https://grafana.vinisaporto.de/d/vsite-overview"
+            "dashboard_url": "https://grafana.vinisaporto.de/d/docker-host"
           },
           "notification_settings": {
             "receiver": "Discord (info)",
@@ -942,8 +814,8 @@
           "isPaused": false
         },
         {
-          "uid": "vs-telemetry-down",
-          "title": "Website telemetry down",
+          "uid": "srv-cert-renewal",
+          "title": "TLS certificate renewal overdue",
           "condition": "C",
           "data": [
             {
@@ -955,7 +827,7 @@
               "datasourceUid": "ced6krlr4hgxsb",
               "model": {
                 "refId": "A",
-                "expr": "(label_replace(vector(1), \"name\", \"vsite-prometheus\", \"\", \"\") or label_replace(vector(1), \"name\", \"vsite-loki\", \"\", \"\") or label_replace(vector(1), \"name\", \"vsite-alloy\", \"\", \"\") or label_replace(vector(1), \"name\", \"vsite-crowdsec\", \"\", \"\")) unless on (name) (time() - container_last_seen < 60)",
+                "expr": "min by (instance) ((probe_ssl_earliest_cert_expiry - time()) / 86400)",
                 "instant": true,
                 "range": false,
                 "intervalMs": 15000,
@@ -972,9 +844,9 @@
                 "conditions": [
                   {
                     "evaluator": {
-                      "type": "gt",
+                      "type": "lt",
                       "params": [
-                        0.0
+                        21
                       ]
                     }
                   }
@@ -984,15 +856,16 @@
           ],
           "noDataState": "OK",
           "execErrState": "Error",
-          "for": "5m",
+          "for": "6h",
           "labels": {
             "severity": "info"
           },
           "annotations": {
-            "summary": "{{ $labels.name }} is not running",
-            "description": "The status page and website statistics lose data (CrowdSec: no bot blocking) until it's back.",
-            "runbook": "1. `docker logs {{ $labels.name }} --tail 50`.\n2. `docker compose -f /opt/vinisaporto/deploy/compose.yaml up -d` starts what's missing.",
-            "dashboard_url": "https://grafana.vinisaporto.de/d/vsite-overview"
+            "summary": "{{ $labels.instance }}: certificate expires in less than 21 days",
+            "description": "Edge certificates normally renew around 30 days before expiry. Early warning for 'TLS certificate expires within 7 days'.",
+            "runbook": "1. Same checks as 'TLS certificate expires within 7 days', without the hurry.",
+            "value": "{{ with $values.A }}Expires in: {{ printf \"%.1f days\" .Value }}{{ end }}",
+            "dashboard_url": "https://grafana.vinisaporto.de/d/docker-host"
           },
           "notification_settings": {
             "receiver": "Discord (info)",
@@ -1003,15 +876,7 @@
             "repeat_interval": "24h"
           },
           "isPaused": false
-        }
-      ]
-    },
-    {
-      "orgId": 1,
-      "name": "Server · info",
-      "folder": "Infrastructure Metrics",
-      "interval": "5m",
-      "rules": [
+        },
         {
           "uid": "srv-cpu-high",
           "title": "Server CPU high",
@@ -1472,6 +1337,42 @@
     {
       "orgId": 1,
       "uid": "cb-gateway-latency"
+    },
+    {
+      "orgId": 1,
+      "uid": "vs-website-down"
+    },
+    {
+      "orgId": 1,
+      "uid": "vs-api-down"
+    },
+    {
+      "orgId": 1,
+      "uid": "vs-status-page-down"
+    },
+    {
+      "orgId": 1,
+      "uid": "vs-status-degraded"
+    },
+    {
+      "orgId": 1,
+      "uid": "vs-slow"
+    },
+    {
+      "orgId": 1,
+      "uid": "vs-telemetry-down"
+    },
+    {
+      "orgId": 1,
+      "uid": "vs-cert-expiring"
+    },
+    {
+      "orgId": 1,
+      "uid": "vs-cert-renewal"
+    },
+    {
+      "orgId": 1,
+      "uid": "vs-grafana-down"
     }
   ]
 }

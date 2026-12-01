@@ -33,7 +33,6 @@ COMPOSE = "docker compose -f /root/climabot-rust/docker-compose.yml"
 GRAFANA = "https://grafana.vinisaporto.de"
 DASHBOARD = {
     "ClimaBot": "ded6lbvrb7lkwc",
-    "vinisaporto.de": "vsite-overview",
     "Infrastructure Metrics": "docker-host",
 }
 
@@ -210,83 +209,24 @@ def urgent_groups():
             ),
         ],
     )
-    site = group(
-        "vinisaporto.de",
-        "Website · urgent",
+    host = group(
+        "Infrastructure Metrics",
+        "Server · urgent",
         "1m",
         [
             urgent(
-                "vs-website-down",
-                "Website is down",
-                'max(1 - probe_success{service=~"website|website-www"})',
-                for_="3m",
-                summary="vinisaporto.de is not reachable",
-                description="The homepage fails for 3 minutes when fetched through Cloudflare (HTTP "
-                "error, TLS problem or timeout).",
-                runbook=steps(
-                    "`curl -sI https://vinisaporto.de`: a 52x status comes from Cloudflare "
-                    "(520-523: Caddy unreachable or refusing; 525/526: TLS between Cloudflare and Caddy).",
-                    "`systemctl status caddy` and `journalctl -u caddy --since -15min`.",
-                    "Bad config after an edit: `caddy validate --config /etc/caddy/Caddyfile`, fix, "
-                    "then `systemctl reload caddy`.",
-                    "Caddy fine but the site 404s or 500s: `ls /srv/vinisaporto/public`, and redeploy with "
-                    "`vs-update`.",
-                    "Everything fine on the server: check the Cloudflare dashboard (DNS, SSL mode, outages).",
-                ),
-            ),
-            urgent(
-                "vs-api-down",
-                "Website API is down",
-                'max(1 - probe_success{service="api"})',
-                for_="3m",
-                summary="vinisaporto.de/api is failing",
-                description="/api/challenge fails for 3 minutes: the contact form and the CV download don't work.",
-                runbook=steps(
-                    "`docker ps -a --filter name=vsite-api` and `docker logs vsite-api --tail 50`.",
-                    "Restart it: `docker compose -f /opt/vinisaporto/deploy/compose.yaml up -d api`.",
-                    "Container healthy but still failing: Caddy proxies /api/* to 127.0.0.1:18081, so "
-                    "`curl -s 127.0.0.1:18081/api/challenge` tells Caddy and the API apart.",
-                ),
-            ),
-            urgent(
-                "vs-status-page-down",
-                "Status page is down",
-                'max(1 - probe_success{service="status-page"})',
-                for_="3m",
-                summary="vinisaporto.de/status is not reachable",
-                description="The public status page fails for 3 minutes. If 'Website is down' fires too, start there.",
-                runbook=steps(
-                    "`curl -sI https://vinisaporto.de/status`.",
-                    "Only this page fails: the static build is missing it; redeploy with `vs-update`.",
-                ),
-            ),
-            urgent(
-                "vs-status-degraded",
-                "Status page reports a problem",
-                'max(1 - probe_success{service="status-api"})',
-                for_="5m",
-                summary="/api/status is failing or not reporting ok",
-                description="/api/status fails, or reports one of the website's services as down, for 5 minutes.",
-                runbook=steps(
-                    "Open https://vinisaporto.de/status to see which service is down.",
-                    "`curl -s https://vinisaporto.de/api/status` shows the raw checks.",
-                    "Restart the failing container from /opt/vinisaporto/deploy/compose.yaml "
-                    "(`docker compose ... up -d <service>`) and read its logs.",
-                ),
-            ),
-            urgent(
-                "vs-cert-expiring",
+                "srv-cert-expiring",
                 "TLS certificate expires within 7 days",
-                "min((probe_ssl_earliest_cert_expiry - time()) / 86400)",
+                "min by (instance) ((probe_ssl_earliest_cert_expiry - time()) / 86400)",
                 op="lt",
                 threshold=7,
                 for_="1h",
-                summary="A certificate expires in less than 7 days",
+                summary="{{ $labels.instance }}: certificate expires in less than 7 days",
                 description="The probes go through Cloudflare, so this is the certificate visitors see: "
                 "Cloudflare's edge certificate, which renews itself.",
                 value=shown("Expires in", "days"),
                 runbook=steps(
-                    "`echo | openssl s_client -connect vinisaporto.de:443 -servername vinisaporto.de "
+                    "`echo | openssl s_client -connect <host>:443 -servername <host> "
                     "2>/dev/null | openssl x509 -noout -issuer -enddate` shows who issued it.",
                     "Cloudflare-issued: Cloudflare dashboard, SSL/TLS, Edge Certificates; check the "
                     "Universal SSL status and re-order it if it's stuck.",
@@ -294,13 +234,6 @@ def urgent_groups():
                     "acme` for the renewal error.",
                 ),
             ),
-        ],
-    )
-    host = group(
-        "Infrastructure Metrics",
-        "Server · urgent",
-        "1m",
-        [
             urgent(
                 "srv-disk-full",
                 "Disk almost full",
@@ -337,7 +270,7 @@ def urgent_groups():
             ),
         ],
     )
-    return [bot, site, host]
+    return [bot, host]
 
 
 # ─────────────────────────────────────────────
@@ -530,40 +463,13 @@ def info_groups():
             ),
         ],
     )
-    site = group(
-        "vinisaporto.de",
-        "Website · info",
+    host = group(
+        "Infrastructure Metrics",
+        "Server · info",
         "5m",
         [
             info(
-                "vs-slow",
-                "Website slow",
-                'max(probe_duration_seconds{service=~"website|status-page|api"})',
-                threshold=3,
-                summary="The website takes more than 3 seconds to answer",
-                description="Measured from the server through Cloudflare, TLS included.",
-                value=shown("Slowest probe", "seconds"),
-                runbook=steps(
-                    "Server busy? Check 'Server CPU high' / memory on 'Docker Host & Containers'.",
-                    "Only the API slow: `docker logs vsite-api --tail 50`.",
-                    "Server idle: likely Cloudflare or the network; check status.cloudflare.com.",
-                ),
-            ),
-            info(
-                "vs-cert-renewal",
-                "TLS certificate renewal overdue",
-                "min((probe_ssl_earliest_cert_expiry - time()) / 86400)",
-                op="lt",
-                threshold=21,
-                for_="6h",
-                summary="A certificate expires in less than 21 days",
-                description="Edge certificates normally renew around 30 days before expiry. Early warning "
-                "for 'TLS certificate expires within 7 days'.",
-                value=shown("Expires in", "days"),
-                runbook=steps("Same checks as 'TLS certificate expires within 7 days', without the hurry."),
-            ),
-            info(
-                "vs-grafana-down",
+                "srv-grafana-down",
                 "Grafana public URL down",
                 'max(1 - probe_success{service="grafana"})',
                 for_="10m",
@@ -576,25 +482,18 @@ def info_groups():
                 ),
             ),
             info(
-                "vs-telemetry-down",
-                "Website telemetry down",
-                missing(["vsite-prometheus", "vsite-loki", "vsite-alloy", "vsite-crowdsec"]),
-                for_="5m",
-                summary="{{ $labels.name }} is not running",
-                description="The status page and website statistics lose data (CrowdSec: no bot "
-                "blocking) until it's back.",
-                runbook=steps(
-                    "`docker logs {{ $labels.name }} --tail 50`.",
-                    "`docker compose -f /opt/vinisaporto/deploy/compose.yaml up -d` starts what's missing.",
-                ),
+                "srv-cert-renewal",
+                "TLS certificate renewal overdue",
+                "min by (instance) ((probe_ssl_earliest_cert_expiry - time()) / 86400)",
+                op="lt",
+                threshold=21,
+                for_="6h",
+                summary="{{ $labels.instance }}: certificate expires in less than 21 days",
+                description="Edge certificates normally renew around 30 days before expiry. Early warning "
+                "for 'TLS certificate expires within 7 days'.",
+                value=shown("Expires in", "days"),
+                runbook=steps("Same checks as 'TLS certificate expires within 7 days', without the hurry."),
             ),
-        ],
-    )
-    host = group(
-        "Infrastructure Metrics",
-        "Server · info",
-        "5m",
-        [
             info(
                 "srv-cpu-high",
                 "Server CPU high",
@@ -707,13 +606,25 @@ def info_groups():
             ),
         ],
     )
-    return [bot, site, host, apps]
+    return [bot, host, apps]
 
 
 # Rules that were removed from this script. File provisioning never deletes a rule
 # that just disappears from the file, so they are deleted explicitly.
 RETIRED = [
     "cb-gateway-latency",  # "Discord gateway slow": not actionable, the bot reconnects by itself
+    # Website rules: they live in the website repo now (deploy/grafana/alerting/vsite-alerts.yaml,
+    # its own probes in Alloy), under vsite-* uids.
+    "vs-website-down",
+    "vs-api-down",
+    "vs-status-page-down",
+    "vs-status-degraded",
+    "vs-slow",
+    "vs-telemetry-down",
+    # Server-wide, moved to the "Infrastructure Metrics" folder as srv-*.
+    "vs-cert-expiring",
+    "vs-cert-renewal",
+    "vs-grafana-down",
 ]
 
 
