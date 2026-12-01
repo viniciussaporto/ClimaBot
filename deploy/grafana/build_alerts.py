@@ -265,7 +265,7 @@ def urgent_groups():
                 "Status page reports a problem",
                 'max(1 - probe_success{service="status-api"})',
                 for_="5m",
-                summary="/api/status is failing or not reporting ok",
+                summary="/api/status is failing or reports a service as down",
                 description="/api/status fails, or reports one of the website's services as down, for 5 minutes.",
                 runbook=steps(
                     "Open https://vinisaporto.de/status to see which service is down.",

@@ -16,7 +16,8 @@ modules:
       headers:
         User-Agent: "vinisaporto-uptime (blackbox_exporter)"
 
-  # The status API: must also report every service as healthy.
+  # The status API: must also report every service as healthy. "ok" only says the endpoint
+  # itself answered (it is always true), so a service that is down shows up as "up": false.
   http_status_ok:
     prober: http
     timeout: 15s
@@ -27,5 +28,7 @@ modules:
       fail_if_not_ssl: true
       fail_if_body_not_matches_regexp:
         - '"ok":\s*true'
+      fail_if_body_matches_regexp:
+        - '"up":\s*false'
       headers:
         User-Agent: "vinisaporto-uptime (blackbox_exporter)"

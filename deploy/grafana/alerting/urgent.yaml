@@ -385,7 +385,7 @@
             "severity": "critical"
           },
           "annotations": {
-            "summary": "/api/status is failing or not reporting ok",
+            "summary": "/api/status is failing or reports a service as down",
             "description": "/api/status fails, or reports one of the website's services as down, for 5 minutes.",
             "runbook": "1. Open https://vinisaporto.de/status to see which service is down.\n2. `curl -s https://vinisaporto.de/api/status` shows the raw checks.\n3. Restart the failing container from /opt/vinisaporto/deploy/compose.yaml (`docker compose ... up -d <service>`) and read its logs.",
             "dashboard_url": "https://grafana.vinisaporto.de/d/vsite-overview"
