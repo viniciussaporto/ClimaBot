@@ -327,9 +327,7 @@ async fn precipitation_grid(ox: f64, oy: f64) -> Result<Vec<Frame>> {
     ];
     // POST: 108 coordinate pairs make a long query string.
     let result = async {
-        HTTP.post("https://api.open-meteo.com/v1/forecast")
-            .form(&form)
-            .send()
+        super::weather::send_open_meteo(|| HTTP.post("https://api.open-meteo.com/v1/forecast").form(&form))
             .await?
             .error_for_status()?
             .json::<Vec<GridPoint>>()

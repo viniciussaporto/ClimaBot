@@ -31,11 +31,27 @@ impl std::fmt::Display for LocationNotFound {
 
 impl std::error::Error for LocationNotFound {}
 
+/// OpenCage's free-tier daily quota is spent — a hard cap that resets at
+/// 00:00 UTC. Not a bot failure: the command explains it to the user.
+#[derive(Debug)]
+pub struct QuotaExhausted(pub Option<chrono::DateTime<chrono::Utc>>);
+
+impl std::fmt::Display for QuotaExhausted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(at) => write!(f, "the geocoding quota is spent until {} UTC", at.format("%H:%M")),
+            None => write!(f, "the geocoding quota is spent"),
+        }
+    }
+}
+
+impl std::error::Error for QuotaExhausted {}
+
 // ─────────────────────────────────────────────
 //  OpenCage geocoding response
 // ─────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Default)]
 struct GeocodingResponse {
     #[serde(default)]
     results: Vec<GeocodingResult>,
@@ -149,10 +165,32 @@ pub async fn get_coordinates(location: &str) -> Result<Location> {
         .get(OPENCAGE_BASE)
         .query(&[("key", api_key), ("q", location), ("no_annotations", "1"), ("limit", "1")])
         .send()
-        .await
-        .and_then(reqwest::Response::error_for_status);
+        .await;
     let response: GeocodingResponse = match result {
-        Ok(r) => r.json().await.context("invalid OpenCage response")?,
+        Ok(r) if r.status() == reqwest::StatusCode::PAYMENT_REQUIRED => {
+            // The free tier hard-caps the daily quota; the body carries the
+            // provider's own view of it, including the reset time.
+            let quota: GeocodingResponse = r.json().await.unwrap_or_default();
+            let reset = quota
+                .rate
+                .as_ref()
+                .and_then(|r| r.reset)
+                .and_then(|t| chrono::DateTime::from_timestamp(t, 0));
+            metrics::WEATHER_API_COUNTER.with_label_values(&["geocoding", "quota"]).inc();
+            usage::record(usage::Service::OpenCage, 1, false);
+            if let Some(r) = &quota.rate {
+                usage::report(usage::Service::OpenCage, r.limit, r.remaining, reset);
+            }
+            return Err(anyhow::Error::new(QuotaExhausted(reset)));
+        }
+        Ok(r) => match r.error_for_status() {
+            Ok(r) => r.json().await.context("invalid OpenCage response")?,
+            Err(e) => {
+                metrics::WEATHER_API_COUNTER.with_label_values(&["geocoding", "error"]).inc();
+                usage::record(usage::Service::OpenCage, 1, false);
+                return Err(anyhow!(e).context("OpenCage request failed"));
+            }
+        },
         Err(e) => {
             metrics::WEATHER_API_COUNTER.with_label_values(&["geocoding", "error"]).inc();
             usage::record(usage::Service::OpenCage, 1, false);
@@ -173,9 +211,36 @@ pub async fn get_coordinates(location: &str) -> Result<Location> {
     Ok(Location { lat: result.geometry.lat, lng: result.geometry.lng, formatted: result.formatted })
 }
 
+/// Longest pause before retrying a rate-limited Open-Meteo request.
+const MAX_429_WAIT: u64 = 30;
+
+/// Send an Open-Meteo request, retrying once when it is rate-limited (429),
+/// honouring the `Retry-After` the API sends with it.
+pub(crate) async fn send_open_meteo(
+    build: impl Fn() -> reqwest::RequestBuilder,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let mut response = build().send().await?;
+    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let wait = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(2)
+            .clamp(1, MAX_429_WAIT);
+        debug!(wait_secs = wait, "Open-Meteo rate-limited; retrying once");
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        response = build().send().await?;
+    }
+    Ok(response)
+}
+
 async fn open_meteo<T: serde::de::DeserializeOwned>(kind: &str, params: &[(&str, String)]) -> Result<T> {
-    let result =
-        async { HTTP.get(OPEN_METEO_BASE).query(params).send().await?.error_for_status()?.json::<T>().await }.await;
+    let result = async {
+        let r = send_open_meteo(|| HTTP.get(OPEN_METEO_BASE).query(params)).await?.error_for_status()?;
+        r.json::<T>().await
+    }
+    .await;
 
     let status = if result.is_ok() { "success" } else { "error" };
     metrics::WEATHER_API_COUNTER.with_label_values(&[kind, status]).inc();
@@ -525,5 +590,42 @@ mod tests {
         let loc = Location { lat: 0.0, lng: 0.0, formatted: "X".into() };
         let _ = forecast_embed(&loc, &r.daily, Units::Imperial);
         assert_eq!(r.daily.temperature_2m_min[0], Some(12.5));
+    }
+
+    #[test]
+    fn quota_messages() {
+        let at = chrono::DateTime::from_timestamp(1_797_810_000, 0).unwrap();
+        assert!(format!("{}", QuotaExhausted(Some(at))).contains("UTC"));
+        assert!(format!("{}", QuotaExhausted(None)).ends_with("spent"));
+    }
+
+    #[tokio::test]
+    async fn retries_once_on_open_meteo_429() {
+        use axum::http::{StatusCode, header};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let hits = Arc::new(AtomicU32::new(0));
+        let app = {
+            let hits = hits.clone();
+            axum::Router::new().route("/x", axum::routing::get(move || {
+                let hits = hits.clone();
+                async move {
+                    let n = hits.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "1")])
+                    } else {
+                        (StatusCode::OK, [(header::CONTENT_TYPE, "text/plain")])
+                    }
+                }
+            }))
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+
+        let response = send_open_meteo(|| HTTP.get(format!("http://{addr}/x"))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "the 429 was retried once");
     }
 }

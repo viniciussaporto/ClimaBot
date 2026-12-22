@@ -230,6 +230,12 @@ fn not_found_reply(location: &str) -> EditInteractionResponse {
         .content(format!("❌ I couldn't find a location matching **{location}**. Try adding a state or country."))
 }
 
+/// Reply for an OpenCage quota that is spent: a provider limit, not a bot
+/// failure, so the command still counts as successful.
+fn quota_reply(e: &anyhow::Error) -> EditInteractionResponse {
+    EditInteractionResponse::new().content(format!("⚠️ {e}."))
+}
+
 async fn weather_command(ctx: &Context, cmd: &CommandInteraction) -> Result<()> {
     let Some(location) = string_option(cmd, "location") else {
         let msg = CreateInteractionResponseMessage::new().content("Please provide a location.").ephemeral(true);
@@ -242,6 +248,10 @@ async fn weather_command(ctx: &Context, cmd: &CommandInteraction) -> Result<()> 
         Ok(c) => c,
         Err(e) if e.is::<weather::LocationNotFound>() => {
             cmd.edit_response(&ctx.http, not_found_reply(location)).await?;
+            return Ok(());
+        }
+        Err(e) if e.is::<weather::QuotaExhausted>() => {
+            cmd.edit_response(&ctx.http, quota_reply(&e)).await?;
             return Ok(());
         }
         Err(e) => return Err(e),
@@ -288,6 +298,10 @@ async fn forecast_command(ctx: &Context, cmd: &CommandInteraction) -> Result<()>
         Ok(c) => c,
         Err(e) if e.is::<weather::LocationNotFound>() => {
             cmd.edit_response(&ctx.http, not_found_reply(location)).await?;
+            return Ok(());
+        }
+        Err(e) if e.is::<weather::QuotaExhausted>() => {
+            cmd.edit_response(&ctx.http, quota_reply(&e)).await?;
             return Ok(());
         }
         Err(e) => return Err(e),
