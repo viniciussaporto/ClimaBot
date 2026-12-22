@@ -171,11 +171,7 @@ pub async fn get_coordinates(location: &str) -> Result<Location> {
             // The free tier hard-caps the daily quota; the body carries the
             // provider's own view of it, including the reset time.
             let quota: GeocodingResponse = r.json().await.unwrap_or_default();
-            let reset = quota
-                .rate
-                .as_ref()
-                .and_then(|r| r.reset)
-                .and_then(|t| chrono::DateTime::from_timestamp(t, 0));
+            let reset = quota.rate.as_ref().and_then(|r| r.reset).and_then(|t| chrono::DateTime::from_timestamp(t, 0));
             metrics::WEATHER_API_COUNTER.with_label_values(&["geocoding", "quota"]).inc();
             usage::record(usage::Service::OpenCage, 1, false);
             if let Some(r) = &quota.rate {
@@ -608,21 +604,26 @@ mod tests {
         let hits = Arc::new(AtomicU32::new(0));
         let app = {
             let hits = hits.clone();
-            axum::Router::new().route("/x", axum::routing::get(move || {
-                let hits = hits.clone();
-                async move {
-                    let n = hits.fetch_add(1, Ordering::SeqCst);
-                    if n == 0 {
-                        (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "1")])
-                    } else {
-                        (StatusCode::OK, [(header::CONTENT_TYPE, "text/plain")])
+            axum::Router::new().route(
+                "/x",
+                axum::routing::get(move || {
+                    let hits = hits.clone();
+                    async move {
+                        let n = hits.fetch_add(1, Ordering::SeqCst);
+                        if n == 0 {
+                            (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "1")])
+                        } else {
+                            (StatusCode::OK, [(header::CONTENT_TYPE, "text/plain")])
+                        }
                     }
-                }
-            }))
+                }),
+            )
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
 
         let response = send_open_meteo(|| HTTP.get(format!("http://{addr}/x"))).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
